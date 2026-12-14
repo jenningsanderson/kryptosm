@@ -31,6 +31,9 @@ OSC_STAGING_DIR  = tempfile.gettempdir()
 # Planet replication (day). Use a country/region URL for sub-planet jobs.
 REPLICATION_URL  = "https://planet.openstreetmap.org/replication/day/"
 
+# Full table counts can be expensive on large merge-on-read tables.
+LOG_TABLE_COUNTS = False
+
 # ---------------------------------------------------------------------------
 # Logging — sent to stdout so Glue/CloudWatch picks it up
 # ---------------------------------------------------------------------------
@@ -75,7 +78,8 @@ for tbl in (db.nodes, db.ways, db.relations, db.osc_archive):
 # ---------------------------------------------------------------------------
 # Counts BEFORE
 # ---------------------------------------------------------------------------
-before = get_table_count(spark, db.nodes, db.ways, db.relations)
+if LOG_TABLE_COUNTS:
+    before = get_table_count(spark, db.nodes, db.ways, db.relations)
 seq_before = get_min_applied_sequence(spark, db.nodes, db.ways, db.relations)
 logger.info("sequence BEFORE: %s", seq_before)
 
@@ -107,15 +111,16 @@ apply_osc(
 # ---------------------------------------------------------------------------
 # Counts AFTER
 # ---------------------------------------------------------------------------
-after = get_table_count(spark, db.nodes, db.ways, db.relations)
 seq_after = get_min_applied_sequence(spark, db.nodes, db.ways, db.relations)
 
-for osm_type in ("node", "way", "relation"):
-    b = before.get(osm_type, 0)
-    a = after.get(osm_type, 0)
-    delta = a - b
-    sign = "+" if delta > 0 else ("-" if delta < 0 else " ")
-    logger.info("  %-9s %16d -> %16d  (%s%d)", osm_type, b, a, sign, abs(delta))
+if LOG_TABLE_COUNTS:
+    after = get_table_count(spark, db.nodes, db.ways, db.relations)
+    for osm_type in ("node", "way", "relation"):
+        b = before.get(osm_type, 0)
+        a = after.get(osm_type, 0)
+        delta = a - b
+        sign = "+" if delta > 0 else ("-" if delta < 0 else " ")
+        logger.info("  %-9s %16d -> %16d  (%s%d)", osm_type, b, a, sign, abs(delta))
 logger.info("sequence: %s -> %s", seq_before, seq_after)
 
 # Clean up the staged OSC so /tmp doesn't fill up across runs.

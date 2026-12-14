@@ -39,7 +39,7 @@ class TableConfig:
     def nodes_production(cls) -> "TableConfig":
         """Planet-scale tuning for ~10B-row nodes table.
 
-        Larger bloom budget per file because the node-id keyspace is huge and
+        Larger bloom budget per row group because the node-id keyspace is huge and
         point lookups against the nodes table are common (e.g. way-rebuild
         joins).
         """
@@ -87,13 +87,11 @@ class TableConfig:
             "'write.update.mode'='merge-on-read'",
             "'write.merge.mode'='merge-on-read'",
         ]
-        if self.distribution_mode == "range":
-            lines.append("'write.sort-order'='id ASC'")
         if self.bloom_filter_enabled:
             lines.append("'write.parquet.bloom-filter-enabled.column.id'='true'")
-            if self.bloom_filter_max_bytes:
+            if self.bloom_filter_max_bytes is not None:
                 lines.append(
-                    f"'write.parquet.bloom-filter-max-bytes.column.id'='{self.bloom_filter_max_bytes}'"
+                    f"'write.parquet.bloom-filter-max-bytes'='{self.bloom_filter_max_bytes}'"
                 )
         return ",\n            ".join(lines)
 
@@ -104,14 +102,11 @@ class TableConfig:
             "'format-version'='2'",
             f"'write.distribution-mode'='{self.distribution_mode}'",
         ]
-        if self.distribution_mode == "range":
-            lines.append(f"'write.sort-order'='{sort_col} ASC'")
         if self.bloom_filter_enabled:
             lines.append(f"'write.parquet.bloom-filter-enabled.column.{sort_col}'='true'")
-            if self.bloom_filter_max_bytes:
+            if self.bloom_filter_max_bytes is not None:
                 lines.append(
-                    f"'write.parquet.bloom-filter-max-bytes.column.{sort_col}'"
-                    f"='{self.bloom_filter_max_bytes}'"
+                    f"'write.parquet.bloom-filter-max-bytes'='{self.bloom_filter_max_bytes}'"
                 )
         return ",\n            ".join(lines)
 
@@ -216,6 +211,8 @@ def _create_typed_table(
             {config._main_table_props()}
         )
     """)
+    if config.distribution_mode == "range":
+        spark.sql(f"ALTER TABLE {table_name} WRITE ORDERED BY id")
 
 
 def create_nodes_table(
@@ -354,6 +351,8 @@ def create_index_tables(
                 {config._index_table_props(sort_col)}
             )
         """)
+        if config.distribution_mode == "range":
+            spark.sql(f"ALTER TABLE {idx} WRITE ORDERED BY {sort_col}")
 
 
 def populate_node_to_ways(spark: SparkSession, ways_table: str, node_to_ways: str):
@@ -558,6 +557,8 @@ def create_osc_archive_table(
             {config._main_table_props()}
         )
     """)
+    if config.distribution_mode == "range":
+        spark.sql(f"ALTER TABLE {archive_table} WRITE ORDERED BY id")
     logger.info("Created OSC archive table %s (config=%s)", archive_table, config)
 
 
