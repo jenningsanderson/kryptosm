@@ -53,14 +53,12 @@ The `osm` suffix grounds it in **OpenStreetMap**: **krypt**on + **osm** =
   `last-applied-osc-sequence` tracks progress, so a crash mid-batch
   resumes cleanly.
 
-- **Only rebuild what changed.** Reverse-index tables (`node_to_ways`,
-  `way_to_relations`) make dirty-set computation O(dirty features) instead
-  of O(all features). Changed features are MERGEd directly — no full
-  partition rewrites.
+- **Only rebuild what changed.** Reverse-index tables identify dependent
+  features without exploding every way or relation. Physical scan and write
+  costs still depend on file layout, pruning and Iceberg's write mode.
 
-- **Views, not materializations.** Each step registers a
-  `createOrReplaceTempView`. Spark plans the whole DAG and materializes
-  only at write/MERGE time. Between types (nodes → ways → relations), the
+- **Views for transformations.** Each step registers a
+  `createOrReplaceTempView`. Between types (nodes → ways → relations), the
   pipeline re-binds from Iceberg so downstream phases read materialized
   data rather than re-executing upstream views.
 
@@ -269,7 +267,10 @@ Raw Parquet (type=node/way/relation)
       each → iceberg_prep.py (geom→WKB+bbox) → writeTo(per-type Iceberg table)
 ```
 
-Each step is a `createOrReplaceTempView`. Spark plans the full DAG and materializes only at `writeTo`. Between types, the pipeline re-binds from the materialized Iceberg table so downstream stages read storage rather than re-executing upstream views.
+Each step is a `createOrReplaceTempView`. The init example also persists
+relation-member subsets for reuse. Between types, the pipeline re-binds from
+the materialized Iceberg table so downstream stages read storage rather than
+re-executing upstream views.
 
 ### Incremental update (per OSC file)
 
@@ -282,8 +283,51 @@ OSC XML → parse → dedup (latest version per id+type)
                  → dirty set → rebuild → MERGE into relations table
 
   Re-bind from Iceberg between types so each phase reads materialized data.
-  Update index tables after each type. Stamp last-applied-osc-sequence per table.
+  Refresh indexes for directly edited or deleted parents, not geometry-only
+  dependents. Stamp last-applied-osc-sequence per table.
 ```
+
+## Iceberg layout and maintenance
+
+New range-distributed tables have an Iceberg write order on `id`, or on the
+child ID in reverse indexes. Bloom-filter maximum bytes is a per-row-group
+limit, not a per-file budget. Range sorting and larger bloom filters have
+shuffle, memory and storage costs; tune from actual write and read metrics.
+The Spark session must enable `org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions`
+to set the write order.
+
+Existing tables are not changed automatically. Set the write order and the
+global bloom-filter budget on each existing table; use `id` for nodes, ways,
+relations and osc_changes, and the child column (`node_id`, `way_id`, or
+`child_relation_id`) for each corresponding reverse index. For example:
+
+```sql
+ALTER TABLE glue_catalog.kryptosm.nodes WRITE ORDERED BY id;
+ALTER TABLE glue_catalog.kryptosm.nodes SET TBLPROPERTIES (
+  'write.parquet.bloom-filter-max-bytes' = '8388608'
+);
+```
+
+These settings affect future writes, not existing files. Plan a controlled
+`rewrite_data_files` with sort strategy if existing files need reclustering;
+verify file size, ID ranges and pruning before and after the rewrite. The
+obsolete `write.sort-order` and per-column
+`write.parquet.bloom-filter-max-bytes.column.*` properties may be removed.
+
+Main tables use merge-on-read and index tables default to copy-on-write.
+Monitor data-file and delete-file counts, file sizes, manifests and read
+latency. Schedule Iceberg `rewrite_data_files` as needed, including a suitable
+`delete-file-threshold` for merge-on-read tables, and expire snapshots only
+after choosing a retention window compatible with time travel, recovery and
+concurrent readers. See [Iceberg maintenance procedures](https://iceberg.apache.org/docs/1.6.1/spark-procedures/)
+and [AWS maintenance guidance](https://docs.aws.amazon.com/prescriptive-guidance/latest/apache-iceberg-on-aws/self-managed-maintenance.html).
+Index refreshes still delete by parent ID from child-ordered tables, so they
+can scan or rewrite substantial data. Monitor those tables separately.
+
+The Glue apply example disables full before/after table counts by default;
+set `LOG_TABLE_COUNTS = True` when the extra scans are needed. OSC XML is
+still parsed and materialized on the driver, so provision for the uncompressed
+record set or use smaller regional feeds.
 
 ## Dependencies
 
@@ -298,6 +342,11 @@ JARs (auto-cached at `~/.cache/kryptosm/jars/`):
 - `sedona-spark-shaded-3.5_2.12-1.9.0.jar`
 - `iceberg-spark-runtime-3.5_2.12-1.6.1.jar`
 - `iceberg-aws-bundle-1.6.1.jar`
+
+These are the local E2E runtime versions, not the versions supplied by a
+managed service. Before upgrading Iceberg or Sedona, validate the matching
+Spark/Scala artifacts, all table operations and replay behavior on a staging
+warehouse. See [AWS Glue's Iceberg version and custom-JAR guidance](https://docs.aws.amazon.com/glue/latest/dg/aws-glue-programming-etl-format-iceberg.html).
 
 ## License
 

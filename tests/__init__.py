@@ -144,6 +144,10 @@ def create_spark_session_for_testing(
         .config("sedona.join.numpartition", "4000")
         .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer")
         .config("spark.kryo.registrator", "org.apache.sedona.core.serde.SedonaKryoRegistrator")
+        .config(
+            "spark.sql.extensions",
+            "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+        )
         .config("spark.sql.catalog.hadoop_catalog", "org.apache.iceberg.spark.SparkCatalog")
         .config("spark.sql.catalog.hadoop_catalog.type", "hadoop")
         .config("spark.sql.catalog.hadoop_catalog.warehouse", warehouse_dir)

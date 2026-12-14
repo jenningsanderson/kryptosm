@@ -478,7 +478,6 @@ def _apply_way_section(
         spark, "base_ways", "osc_way_upserts", "geom_dirty_nodes",
         node_to_ways, "dirty_ways",
     )
-    spark.sql("SELECT DISTINCT id FROM dirty_ways").persist().createOrReplaceTempView("_dirty_way_ids")
     logger.info("%s: computed dirty ways (direct + node-widened)", label)
 
     spark.sql(f"""
@@ -497,9 +496,13 @@ def _apply_way_section(
     logger.info("%s: way geometry built, merging into %s", label, ways_table)
     merge_upsert_delete(spark, ways_table, "ways_iceberg", "osc_way_deletes")
 
+    spark.sql("""
+        SELECT id FROM osc_way_upserts
+        UNION
+        SELECT id FROM osc_way_deletes
+    """).createOrReplaceTempView("_changed_way_ids")
     logger.info("%s: refreshing node_to_ways index", label)
-    refresh_node_to_ways(spark, ways_table, node_to_ways, "_dirty_way_ids")
-    spark.sql(f"DELETE FROM {node_to_ways} WHERE way_id IN (SELECT id FROM osc_way_deletes)")
+    refresh_node_to_ways(spark, ways_table, node_to_ways, "_changed_way_ids")
     if seq is not None:
         set_last_applied_sequence(spark, ways_table, seq)
     logger.info("%s: ways applied, stamped seq=%s", label, seq)
@@ -532,9 +535,6 @@ def _apply_relation_section(
         node_to_relations_table=node_to_relations,
         relation_to_relations_table=relation_to_relations,
     )
-    spark.sql(
-        "SELECT DISTINCT id FROM dirty_relations"
-    ).persist().createOrReplaceTempView("_dirty_rel_ids")
     logger.info("%s: computed dirty relations (direct + widened)", label)
 
     spark.sql(f"""
@@ -568,26 +568,23 @@ def _apply_relation_section(
         ways_geometry="ways_with_geom", nodes_geometry="nodes_with_geom",
     )
     prepare_for_iceberg(spark, "dirty_rels_geom", "relation", "relations_iceberg")
+    logger.info("%s: relation geometry built, merging into %s", label, relations_table)
     relations_to_merge = spark.table("relations_iceberg").persist()
-    logger.info("%s: relation geometry built (%d rows), merging into %s",
-                label, relations_to_merge.count(), relations_table)
-    merge_upsert_delete(spark, relations_table, "relations_iceberg", "osc_relation_deletes")
-    relations_to_merge.unpersist()
+    try:
+        merge_upsert_delete(spark, relations_table, "relations_iceberg", "osc_relation_deletes")
+    finally:
+        relations_to_merge.unpersist()
 
+    spark.sql("""
+        SELECT id FROM osc_relation_upserts
+        UNION
+        SELECT id FROM osc_relation_deletes
+    """).createOrReplaceTempView("_changed_relation_ids")
     logger.info("%s: refreshing relation indexes", label)
-    refresh_way_to_relations(spark, relations_table, way_to_relations, "_dirty_rel_ids")
-    spark.sql(
-        f"DELETE FROM {way_to_relations} WHERE relation_id IN (SELECT id FROM osc_relation_deletes)"
-    )
-    refresh_node_to_relations(spark, relations_table, node_to_relations, "_dirty_rel_ids")
-    spark.sql(
-        f"DELETE FROM {node_to_relations} WHERE relation_id IN (SELECT id FROM osc_relation_deletes)"
-    )
+    refresh_way_to_relations(spark, relations_table, way_to_relations, "_changed_relation_ids")
+    refresh_node_to_relations(spark, relations_table, node_to_relations, "_changed_relation_ids")
     refresh_relation_to_relations(
-        spark, relations_table, relation_to_relations, "_dirty_rel_ids"
-    )
-    spark.sql(
-        f"DELETE FROM {relation_to_relations} WHERE parent_relation_id IN (SELECT id FROM osc_relation_deletes)"
+        spark, relations_table, relation_to_relations, "_changed_relation_ids"
     )
     if seq is not None:
         set_last_applied_sequence(spark, relations_table, seq)

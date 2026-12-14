@@ -33,7 +33,7 @@ digits, and underscores.
 
 These scripts target **Glue 5.0** (Spark 3.5, Python 3.11) with **Apache
 Sedona 1.9+** (which bundles JTS 1.20+, where the robust OverlayNG engine is
-the default — no JTS system property needed). Glue 5.0 ships Iceberg 1.6 out
+the default — no JTS system property needed). Glue 5.0 ships Iceberg 1.7.1 out
 of the box, so you only need to pull in Sedona yourself.
 
 ### Job parameters
@@ -100,6 +100,8 @@ kryptosm.glue_init: kryptosm INIT complete — glue_catalog.daily_planet.osm
 
 ### Other notes
 
+- `glue_apply_osc.py` disables full before/after table counts by default.
+  Set `LOG_TABLE_COUNTS = True` if those potentially expensive scans are needed.
 - The Sedona shaded JAR (`sedona-spark-shaded-3.5_2.12-1.9.0.jar`) and its
   `geotools-wrapper` companion must be uploaded to S3 and referenced via
   `--extra-jars`. Glue's package mirror does not ship them.
